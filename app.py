@@ -10,9 +10,9 @@ connection_lock=threading.Lock()
 def protect():
  if request.path=='/health': return
  password=os.getenv('DASHBOARD_PASSWORD','')
- if len(password)<16:return Response('Set DASHBOARD_PASSWORD (at least 16 characters) in Render Environment.',503)
+ if len(password)<6:return Response('Set DASHBOARD_PASSWORD (at least 6 characters) in Render Environment.',503)
  a=request.authorization
- if not a or a.type!='basic' or not hmac.compare_digest((a.username or '').encode(),b'admin') or not hmac.compare_digest((a.password or '').encode(),password.encode()):
+ if not a or a.type!='basic' or not hmac.compare_digest((a.username or '').encode(),b'harshgau01') or not hmac.compare_digest((a.password or '').encode(),password.encode()):
   return Response('Login required',401,{'WWW-Authenticate':'Basic realm="Quant Kairos", charset="UTF-8"'})
  if request.method=='POST':
   if request.headers.get('X-Kairos-Action')!='connect' or not request.is_json or request.headers.get('Sec-Fetch-Site') not in (None,'same-origin'):
