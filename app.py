@@ -66,7 +66,7 @@ def close_loop():
     if not sample or abs(sample[0]-end)>12 or now-end>15 or diag['websocket']=='Disconnected':h.clear();continue
     if h and h[-1].time+tf*60!=start:h.clear()
     h.append(Candle(start,*b[:5],sample[1],b[5]))
-    state[s]['signals'][str(tf)]=evaluate(*h) if len(h)==3 else {'signal':'WAIT','warmup':len(h)}
+    state[s]['signals'][str(tf)]=dict(evaluate(*h),closed_at=end,close=b[3]) if len(h)==3 else {'signal':'WAIT','warmup':len(h)}
   time.sleep(1)
 
 def checks():
@@ -85,8 +85,8 @@ def checks():
 def health():return {'status':'ok','mode':'monitor-only'}
 @app.get('/api/status')
 def status():
- with lock:return jsonify({'diagnostics':diag,'symbols':state,'execution':'DISABLED — feed validation required'})
+ with lock:return jsonify({'diagnostics':diag,'symbols':state,'timeframes':TFS,'execution':'DISABLED — feed validation required'})
 @app.get('/')
-def home():return render_template_string('''<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quant Kairos Algo</title><style>body{font:16px system-ui;background:#f2f5f9;color:#142337;margin:4%}section{background:white;border:1px solid #ddd;border-radius:12px;padding:20px;margin:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>Quant Kairos Algo Trading</h1><p>Delta India · Feed validation · No live orders</p><section><h2>API and strategy diagnostics</h2><pre id="data">Connecting...</pre></section><script>async function refresh(){try{let r=await fetch('/api/status');document.getElementById('data').textContent=JSON.stringify(await r.json(),null,2)}catch(e){document.getElementById('data').textContent='Connection unavailable'}}refresh();setInterval(refresh,5000)</script>''')
+def home():return render_template_string(open(os.path.join(os.path.dirname(__file__),'dashboard.html'),encoding='utf8').read())
 if os.getenv('DISABLE_THREADS')!='1':
  for fn in (socket_loop,close_loop,checks):threading.Thread(target=fn,daemon=True).start()
