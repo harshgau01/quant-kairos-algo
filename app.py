@@ -1,9 +1,49 @@
-import os,time,json,threading,collections,logging
+import os,time,json,threading,collections,logging,hmac,re
 import websocket
-from flask import Flask,jsonify,render_template_string
+from flask import Flask,jsonify,render_template_string,request,Response
 from delta import Delta
 from engine import Candle,evaluate
 app=Flask(__name__); delta=Delta(); lock=threading.RLock()
+app.config['MAX_CONTENT_LENGTH']=8192
+connection_lock=threading.Lock()
+@app.before_request
+def protect():
+ if request.path=='/health': return
+ password=os.getenv('DASHBOARD_PASSWORD','')
+ if len(password)<16:return Response('Set DASHBOARD_PASSWORD (at least 16 characters) in Render Environment.',503)
+ a=request.authorization
+ if not a or a.type!='basic' or not hmac.compare_digest((a.username or '').encode(),b'admin') or not hmac.compare_digest((a.password or '').encode(),password.encode()):
+  return Response('Login required',401,{'WWW-Authenticate':'Basic realm="Quant Kairos", charset="UTF-8"'})
+ if request.method=='POST':
+  if request.headers.get('X-Kairos-Action')!='connect' or not request.is_json or request.headers.get('Sec-Fetch-Site') not in (None,'same-origin'):
+   return jsonify(error='Invalid request'),403
+@app.after_request
+def secure_response(r):
+ r.headers['Cache-Control']='no-store';r.headers['X-Content-Type-Options']='nosniff';r.headers['X-Frame-Options']='DENY';r.headers['Referrer-Policy']='no-referrer';return r
+@app.post('/api/connect')
+def connect():
+ global delta
+ d=request.get_json(silent=True)
+ if not isinstance(d,dict):return jsonify(error='Invalid input'),400
+ key=d.get('key');secret=d.get('secret')
+ if not all(isinstance(v,str) and 1<=len(v.strip())<=512 for v in (key,secret)):return jsonify(error='Enter API key and secret'),400
+ if not connection_lock.acquire(blocking=False):return jsonify(error='Connection test already running'),429
+ try:
+  candidate=Delta();candidate.key=key.strip();candidate.secret=secret.strip()
+  try: result=candidate.auth_check()
+  except Exception as e:
+   msg=str(e);msg=msg if re.fullmatch(r'HTTP [0-9]{3} [A-Za-z0-9_-]{1,80}',msg) else 'Authentication or network request failed'
+   return jsonify(error=msg),400
+  with lock:delta=candidate;diag['private']=result
+  return jsonify(status=result)
+ finally:connection_lock.release()
+@app.post('/api/disconnect')
+def disconnect():
+ global delta
+ with connection_lock,lock:
+  delta=Delta();delta.key='';delta.secret='';diag['private']='Disconnected'
+ return jsonify(status='Disconnected')
+
 SYMBOLS=[s.strip() for s in os.getenv('SYMBOLS','BTCUSD,ETHUSD').split(',') if s.strip()]
 TFS=sorted(set(int(t) for t in os.getenv('TIMEFRAMES','1,3,5,15,30,60,240').split(',') if int(t)>0))
 state={s:{'status':'Initializing','signals':{}} for s in SYMBOLS}; diag={'public':'Pending','private':'Pending','websocket':'Connecting'}
@@ -77,9 +117,11 @@ def checks():
     with lock:state[s]['rest']=t;diag['public']='OK'
    except Exception as e:
     with lock:state[s]['rest_error']=str(e);diag['public']='Error'
-  try:r=delta.auth_check()
-  except Exception as e:r=str(e)
-  with lock:diag['private']=r;diag['checked_at']=int(time.time())
+  with lock: client=delta
+  try:r=client.auth_check() if client.key and client.secret else 'Not configured'
+  except Exception:r='Authentication or network request failed'
+  with lock:
+   if client is delta:diag['private']=r;diag['checked_at']=int(time.time())
   time.sleep(60)
 @app.get('/health')
 def health():return {'status':'ok','mode':'monitor-only'}
