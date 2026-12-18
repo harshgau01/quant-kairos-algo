@@ -18,7 +18,7 @@ class Tests(unittest.TestCase):
   class Thread:
    def __init__(self,**kw):self.kw=kw
    def start(self):pass
-  g=dict(request=SimpleNamespace(json=self.d),SYMBOLS=('BTCUSD','ETHUSD','SOLUSD'),TFS=(1,5,15,30,60,75),RiskError=RiskError,config=config,positive=positive,rr_settings=rr_settings,lock=threading.RLock(),auto_state=self.state,risk=self.risk,client=SimpleNamespace(call=call),db=lambda:self.conn,reconcile=lambda *a:None,ExposureBusy=ExposureBusy,scanner=self.scanner,tickets={},auto_cancel=threading.Event(),kind=lambda c:'REAL',time=time,threading=SimpleNamespace(Thread=Thread),automatic_loop=lambda *a:None,jsonify=lambda **kw:kw,failure_reason=failure_reason,print=lambda *a,**kw:None)
+  g=dict(request=SimpleNamespace(json=self.d),SYMBOLS=('BTCUSD','ETHUSD','SOLUSD'),TFS=(1,5,15,30,60,75),RiskError=RiskError,config=config,positive=positive,rr_settings=rr_settings,lock=threading.RLock(),auto_state=self.state,risk=self.risk,client=SimpleNamespace(call=call),db=lambda:self.conn,reconcile=lambda *a:None,ExposureBusy=ExposureBusy,scanner=self.scanner,tickets={},auto_cancel=threading.Event(),kind=lambda c:'REAL',time=time,threading=SimpleNamespace(Thread=Thread),automatic_loop=lambda *a:None,jsonify=lambda **kw:kw,failure_reason=failure_reason,ensure_virtual_demo=lambda:False,print=lambda *a,**kw:None)
   f=next(n for n in ast.parse(Path('app.py').read_text()).body if isinstance(n,ast.FunctionDef) and n.name=='algo_start');f.decorator_list=[]
   exec(compile(ast.Module(body=[f],type_ignores=[]),'start','exec'),g);self.g=g
  def start(self):return self.g['algo_start']()

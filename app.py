@@ -37,6 +37,20 @@ def db(which=None):
 def order_context(conn,ident,cfg,ref=None):
  conn.execute('INSERT OR REPLACE INTO order_context VALUES(?,?,?,?,?,?)',(ident,str(cfg['account']),ref['tf'] if ref else None,ref['closed_at'] if ref else None,cfg.get('ratio') if ref else None,cfg.get('leverage') if ref else None))
 def kind(c):return 'DEMO' if getattr(c,'is_demo',False) else 'TESTNET' if PROFILE=='testnet' else 'REAL'
+def ensure_virtual_demo():
+ # Hosted-only, idempotent local wallet binding. Never opens a private
+ # exchange connection, changes settings, or submits an order.
+ global client,identity,mode,risk
+ if PROFILE!='virtual':return False
+ with lock:
+  if client is demo and mode=='demo' and identity and risk is risk_demo:return True
+  if auto_state['active']:raise RiskError('Stop Algo before reconnecting demo account')
+  scanner.set_context('demo',demo.account)
+  demo.ensure_feed()
+  mode='demo';risk=risk_demo;client=demo
+  identity={'account_id':demo.account,'label':'Virtual demo account','dashboard_user':'harshgau01'}
+  return True
+
 @app.before_request
 def auth():
  if request.path=='/healthz':return None
@@ -75,7 +89,8 @@ def connect():
   auto_cancel.set();scanner.stop();auto_state.update(active=False,paused_until=None,message='Stopped',start_error=None,start_stage=None);mode="real";risk=risk_real;client=c;identity=person;scanner.set_context("real",person["account_id"]);tickets.clear()
  return jsonify(status='Wallet authentication successful; trading permission not yet verified',connected=True,identity=person,mode='real')
 @app.get('/connection/status')
-def connection_status():return jsonify(connected=client is not None,identity=identity,mode=mode,profile=PROFILE,host_notice=HOST_NOTICE,demo=demo.status() if mode=='demo' else None)
+def connection_status():
+ with lock:return jsonify(connected=client is not None,identity=identity,mode=mode,profile=PROFILE,host_notice=HOST_NOTICE,demo=demo.status() if mode=='demo' else None)
 @app.post('/mode')
 def select_mode():
  global client,identity,mode,risk
@@ -248,6 +263,7 @@ def algo_start():
    # Preserve the old behavior of saving risk settings when every check succeeds.
    try:
     stage='Account connection'
+    if client is None:ensure_virtual_demo()
     if client is None:raise RiskError('Connect Delta API or choose Demo first')
     stage='Quantity, leverage and daily loss limit'
     cfg=config(d)
@@ -396,7 +412,7 @@ def hosted_start():
  # Initialize precisely the configured safe demo lane; no production secret path.
  try:
   if PROFILE=='virtual':
-   with app.test_request_context('/mode',method='POST',json={'mode':'demo'}):select_mode()
+   ensure_virtual_demo()
    HOST_NOTICE='Virtual demo activated — public live data only, no real orders.'
   else:
    with app.test_request_context('/connect',method='POST',json={'label':'Delta testnet demo'}):
@@ -417,6 +433,11 @@ if __name__=='__main__':
  # trading while the dashboard is locked by a missing/invalid password.
  if password_ready():
   threading.Thread(target=result_monitor,daemon=True).start()
+  if PROFILE=='virtual':
+   # Bind before listening for requests. Only optional demo autostart uses
+   # a background thread, and its binding is also idempotent.
+   ensure_virtual_demo()
+   HOST_NOTICE='Virtual demo activated — public live data only, no real orders.'
   if PROFILE!='local':
    threading.Thread(target=hosted_start,daemon=True).start()
  else:print(CONFIG_MESSAGE,flush=True)
