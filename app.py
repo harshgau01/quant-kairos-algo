@@ -387,7 +387,7 @@ def automatic_loop(cfg,c,tick,rules,since):
      auto_state.update(message='Waiting for next fresh signal — blocked: '+reason,skipped=auto_state['skipped']+1)
      continue
 @app.get('/')
-def home():return render_template_string(open(os.path.join(CODE_ROOT,'dashboard.html'),encoding='utf8').read(),host_profile=PROFILE)
+def home():return render_template_string(open(os.path.join(CODE_ROOT,'dashboard.html'),encoding='utf8').read(),host_profile=PROFILE,on_render=bool(os.getenv('RENDER')))
 @app.get('/healthz')
 def health():return jsonify(ok=True)
 def hosted_start():

@@ -10,7 +10,10 @@ def load_environment():
 def profile():
     p=os.getenv('KAIROS_PROFILE','virtual' if os.getenv('RENDER') else 'local').strip().lower()
     if p not in ('local','virtual','testnet'):raise ValueError('Invalid KAIROS_PROFILE')
-    if os.getenv('RENDER') and p=='local':raise ValueError('Render must use virtual or testnet profile')
+    if os.getenv('RENDER'):
+        if p=='local':raise ValueError('Render must use the virtual demo profile')
+        # Migrate legacy testnet deployments without contacting any private API.
+        return 'virtual'
     return p
 def settings():
     p=profile()
