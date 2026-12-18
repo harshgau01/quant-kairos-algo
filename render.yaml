@@ -1,13 +1,22 @@
 services:
   - type: web
-    name: quant-kairos-algo
+    name: quant-kairos-demo
     runtime: python
     plan: starter
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn --workers 1 --threads 4 --bind 0.0.0.0:$PORT app:app
-    healthCheckPath: /health
+    startCommand: python app.py
+    healthCheckPath: /healthz
+    numInstances: 1
+    disk:
+      name: kairos-demo-history
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
-      - key: SYMBOLS
-        value: BTCUSD,ETHUSD
-      - key: TIMEFRAMES
-        value: 1,5,15,30,60
+      - key: KAIROS_PROFILE
+        value: virtual
+      - key: KAIROS_DATA_DIR
+        value: /var/data
+      - key: DASHBOARD_PASSWORD
+        sync: false
+      - key: DEMO_AUTOSTART
+        value: "false"

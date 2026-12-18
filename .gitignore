@@ -1,0 +1,9 @@
+*.sqlite3
+*.sqlite3-*
+.env
+__pycache__/
+
+.env.*
+!.env.example
+virtual/
+testnet/
