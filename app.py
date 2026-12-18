@@ -1,6 +1,7 @@
 import os,hmac,time,uuid,sqlite3,json,threading
 from decimal import Decimal,InvalidOperation
 from hosting import load_environment,settings,autostart_settings
+from dashboard_auth import LoginGuard,configured_password,password_ready,CONFIG_MESSAGE
 load_environment()
 from trade_results import cached, sync
 from flask import Flask,request,jsonify,Response,render_template_string,send_file
@@ -10,6 +11,7 @@ from scanner import Scanner, SYMBOLS, TFS
 from risk import Risk, RiskError, config, ensure_leverage, positive
 from auto_execution import rr_prices, rr_settings, claim, reconcile, track, accepted, ExposureBusy, reserve_close, verify_submission
 app=Flask(__name__); app.config['MAX_CONTENT_LENGTH']=8192
+login_guard=LoginGuard()
 client=None; identity=None; mode="real"; tickets={}; lock=threading.RLock()
 auto_state={'active':False,'message':'Stopped'}
 auto_cancel=threading.Event()
@@ -37,9 +39,12 @@ def kind(c):return 'DEMO' if getattr(c,'is_demo',False) else 'TESTNET' if PROFIL
 @app.before_request
 def auth():
  if request.path=='/healthz':return None
- p=os.getenv('DASHBOARD_PASSWORD','');a=request.authorization
- if len(p)<(16 if PROFILE!='local' else 6):return Response('Set a strong DASHBOARD_PASSWORD first',503)
- if not a or not hmac.compare_digest((a.username or '').encode(),b'harshgau01') or not hmac.compare_digest((a.password or '').encode(),p.encode()):return Response('Login required',401,{'WWW-Authenticate':'Basic realm="Kairos Manual"'})
+ a=request.authorization
+ basic=a is not None and getattr(a,'type','').lower()=='basic'
+ status,wait=login_guard.verify(a.username if basic else None,a.password if basic else None,configured_password(),throttle=PROFILE!='local')
+ if status=='unconfigured':return Response(CONFIG_MESSAGE,503,content_type='text/plain; charset=utf-8')
+ if status=='throttled':return Response('Too many login attempts. Wait 60 seconds and try again.',429,{'Retry-After':str(wait)})
+ if status!='ok':return Response('Login required',401,{'WWW-Authenticate':'Basic realm="Kairos Manual"'})
  if request.method=='POST' and (not request.is_json or request.headers.get('X-Kairos-Action')!='manual' or request.headers.get('Sec-Fetch-Site') not in (None,'same-origin')):return jsonify(error='Invalid request'),403
 @app.after_request
 def headers(r):
@@ -361,10 +366,13 @@ def hosted_start():
   HOST_NOTICE='Demo startup blocked: '+str(e)
 
 if __name__=='__main__':
- if PROFILE!='local' and len(os.getenv('DASHBOARD_PASSWORD',''))<16:raise SystemExit('Set DASHBOARD_PASSWORD to at least 16 characters')
- threading.Thread(target=result_monitor,daemon=True).start()
- if PROFILE!='local':
-  threading.Thread(target=hosted_start,daemon=True).start()
+ # Start the protected server even if setup is incomplete, but never auto-start
+ # trading while the dashboard is locked by a missing/invalid password.
+ if password_ready():
+  threading.Thread(target=result_monitor,daemon=True).start()
+  if PROFILE!='local':
+   threading.Thread(target=hosted_start,daemon=True).start()
+ else:print(CONFIG_MESSAGE,flush=True)
  if os.getenv('RENDER'):
   from waitress import serve
   serve(app,host='0.0.0.0',port=int(os.getenv('PORT','10000')),threads=8)
