@@ -3,6 +3,7 @@ import json, time, sqlite3
 from datetime import datetime, timezone
 from decimal import Decimal
 from risk import RiskError
+from order_lookup import lookup
 
 def dec(v):
     d=Decimal(str(v))
@@ -27,8 +28,8 @@ def pages(c,path,params):
         seen.add(after);params['after']=after
     raise ValueError('History pagination limit')
 
-def snapshot(c,p,created,account):
-    result=c.call('GET','/v2/orders/client_order_id/'+p['client_order_id'],auth=True)
+def snapshot(c,p,created,account,saved=None):
+    result=lookup(c,p,account,created=created,saved=saved)
     if str(result.get('client_order_id'))!=p['client_order_id'] or str(result.get('user_id'))!=str(account) or result.get('product_symbol')!=p['product_symbol'] or result.get('side')!=p['side']:
         raise ValueError('Order account or identity not verified')
     if result.get('state') not in ('open','pending','closed','cancelled'):raise ValueError('Unknown order state')
@@ -115,12 +116,12 @@ def sync(path,c,account):
     # Read SQLite outside network calls; no long-lived write transaction.
     with sqlite3.connect(path) as conn:
         prior=cached(conn,account)
-        rows=conn.execute('SELECT o.id,o.created,o.payload FROM orders o JOIN order_context x ON o.id=x.id WHERE x.account=? ORDER BY o.created DESC',(account,)).fetchall()
+        rows=conn.execute('SELECT o.id,o.created,o.payload,o.result FROM orders o JOIN order_context x ON o.id=x.id WHERE x.account=? ORDER BY o.created DESC',(account,)).fetchall()
     pending=[r for r in rows if not prior.get(r[0],{}).get('final')]
     pending.sort(key=lambda r:prior.get(r[0],{}).get('checked_at',0))
-    for ident,created,raw in pending[:5]:
+    for ident,created,raw,saved in pending[:5]:
         try:
-            data,result=snapshot(c,json.loads(raw),created,account)
+            data,result=snapshot(c,json.loads(raw),created,account,json.loads(saved))
         except Exception:
             data=dict(prior.get(ident,{}),sync_error='Exchange reconciliation unavailable',checked_at=time.time())
             data.setdefault('status','Exchange verification pending')

@@ -4,6 +4,7 @@ from hosting import load_environment,settings,autostart_settings
 from dashboard_auth import LoginGuard,configured_password,password_ready,CONFIG_MESSAGE
 load_environment()
 from trade_results import cached, sync
+from start_diagnostics import failure_reason
 from flask import Flask,request,jsonify,Response,render_template_string,send_file
 from delta import Delta
 from demo import DemoBroker
@@ -71,7 +72,7 @@ def connect():
  except Exception as e:return jsonify(error=str(e) if isinstance(e,RuntimeError) else 'Connection failed'),400
  with lock:
   if mode!='real':return jsonify(error='Mode changed; real connection cancelled'),409
-  auto_cancel.set();scanner.stop();auto_state.update(active=False,message='Stopped');mode="real";risk=risk_real;client=c;identity=person;scanner.set_context("real",person["account_id"]);tickets.clear()
+  auto_cancel.set();scanner.stop();auto_state.update(active=False,paused_until=None,message='Stopped',start_error=None,start_stage=None);mode="real";risk=risk_real;client=c;identity=person;scanner.set_context("real",person["account_id"]);tickets.clear()
  return jsonify(status='Wallet authentication successful; trading permission not yet verified',connected=True,identity=person,mode='real')
 @app.get('/connection/status')
 def connection_status():return jsonify(connected=client is not None,identity=identity,mode=mode,profile=PROFILE,host_notice=HOST_NOTICE,demo=demo.status() if mode=='demo' else None)
@@ -83,7 +84,7 @@ def select_mode():
  if PROFILE=='virtual' and wanted!='demo' or PROFILE=='testnet' and wanted!='real':return jsonify(error='Account mode locked to hosted demo profile'),403
  auto_cancel.set()
  with lock:
-  scanner.stop();tickets.clear();auto_state.update(active=False,message='Stopped',submissions=0,skipped=0)
+  scanner.stop();tickets.clear();auto_state.update(active=False,paused_until=None,message='Stopped',submissions=0,skipped=0,start_error=None,start_stage=None)
   mode=wanted;client=None;identity=None;risk=risk_demo if wanted=='demo' else risk_real
   if mode=='demo':
    client=demo;identity={'account_id':demo.account,'label':'Virtual demo account','dashboard_user':'harshgau01'};scanner.set_context('demo',demo.account);demo.ensure_feed()
@@ -94,7 +95,7 @@ def disconnect():
  global client,identity
  auto_cancel.set()
  with lock:
-  scanner.stop();auto_state.update(active=False,message='Disconnected');client=None;identity=None;tickets.clear()
+  scanner.stop();auto_state.update(active=False,paused_until=None,message='Disconnected',start_error=None,start_stage=None);client=None;identity=None;tickets.clear()
  return jsonify(connected=False,mode=mode,status='Disconnected. Existing orders are not cancelled.')
 def payload(d):
  symbol=d['symbol'];side=d['side'];q=str(d['qty'])
@@ -228,49 +229,83 @@ def risk_status():
   public={k:cfg[k] for k in ('qty','leverage','limit','currency','symbol','ratio','sl_rule','sl_pct') if k in cfg}
   if client is None:return jsonify(config=public,message='Connect API to verify daily P&L')
   try:return jsonify(config=public,**risk.check(client,cfg['symbol'],cfg))
-  except Exception:return jsonify(config=public,message='Daily P&L unavailable; new orders blocked')
+  except Exception as e:return jsonify(config=public,message=failure_reason('Daily realized P&L check',e)+' — new orders blocked')
 @app.post('/algo/start')
 def algo_start():
  d=request.json
+ stage='Setup validation'
+ live=isinstance(d,dict) and d.get('live') is True
  try:
+  if not isinstance(d,dict):raise RiskError('Invalid setup request')
   symbol=d.get('symbol');tfs=d.get('tfs')
   if symbol not in SYMBOLS or not isinstance(tfs,list) or not tfs or any(type(x)!=int or x not in TFS for x in tfs):raise RiskError('Select a contract and timeframe')
-  live=d.get('live') is True
   if live and d.get('confirm') is not True:raise RiskError('Confirm live Start Algo once')
   rules=rr_settings(d) if live else None
   with lock:
    if auto_state['active']:raise RiskError('Stop Algo before changing settings')
-   if client is None:raise RiskError('Connect Delta API or choose Demo first')
-   cfg=config(d);cfg.update(risk.identify(client,symbol),symbol=symbol)
-   if rules:cfg.update(rules)
-   if cfg['currency']!='USD':raise RiskError('Expected USD settlement wallet')
-   prior=risk.get()
-   if prior and prior['account']==cfg['account'] and prior['asset']==cfg['asset']:risk.check(client,prior['symbol'],prior)
-   info=risk.check(client,symbol,cfg)
-   if info['blocked']:raise RiskError('Daily loss limit reached; new orders blocked until midnight IST')
-   if live:
-    product=client.call('GET','/v2/products/'+symbol)
-    if product.get('symbol')!=symbol or int(product['id'])!=cfg['product_id']:raise RiskError('Product mismatch')
-    tick=positive(product['tick_size'],'Tick size',1000000000)
-    # A known open exchange position is fine: scanner can start, but skips
-    # triggers until the contract has no open or pending orders or exposure.
-    with db() as conn:
-     try:reconcile(conn,client,cfg['account'],symbol,cfg['product_id'])
-     except ExposureBusy:pass
-   risk.save(cfg);tickets.clear();auto_cancel.clear()
-   scanner.start(symbol,tfs)
-   auto_state.update(active=live,message=kind(client)+' · waiting for new 7/7 signal' if live else 'Scanner only',since=time.time(),generation=scanner.generation,ratio=rules['ratio'] if rules else None,submissions=0,skipped=0)
-   if live:threading.Thread(target=automatic_loop,args=(dict(cfg),client,tick,dict(rules),auto_state['since']),daemon=True).start()
-  return jsonify(status=auto_state['message'])
- except (ValueError,KeyError,TypeError) as e:return jsonify(error=str(e)),400
- except Exception:return jsonify(error='Unable to verify wallet, product or previous order; algo not started'),400
+   auto_state.update(start_error=None,start_stage=None,message='Checking setup')
+   # Scan-only can show public data without private account or risk readiness.
+   # Preserve the old behavior of saving risk settings when every check succeeds.
+   try:
+    stage='Account connection'
+    if client is None:raise RiskError('Connect Delta API or choose Demo first')
+    stage='Quantity, leverage and daily loss limit'
+    cfg=config(d)
+    stage='Product and settlement wallet'
+    cfg.update(risk.identify(client,symbol),symbol=symbol)
+    if rules:cfg.update(rules)
+    if cfg['currency']!='USD':raise RiskError('Expected USD settlement wallet')
+    stage='Previous daily loss settings'
+    prior=risk.get()
+    if prior and prior['account']==cfg['account'] and prior['asset']==cfg['asset']:risk.check(client,prior['symbol'],prior)
+    stage='Daily realized loss limit'
+    info=risk.check(client,symbol,cfg)
+    if info['blocked']:raise RiskError('Daily loss limit reached; new orders blocked until midnight IST')
+    if live:
+     stage='Contract tick size'
+     product=client.call('GET','/v2/products/'+symbol)
+     if product.get('symbol')!=symbol or int(product['id'])!=cfg['product_id']:raise RiskError('Product mismatch')
+     tick=positive(product['tick_size'],'Tick size',1000000000)
+     stage='Existing orders / previous trade verification'
+     with db() as conn:
+      try:reconcile(conn,client,cfg['account'],symbol,cfg['product_id'])
+      except ExposureBusy:pass
+    stage='Save verified settings'
+    risk.save(cfg)
+    warning=None
+   except Exception as e:
+    if live:raise
+    warning=failure_reason(stage,e)+' — scanning only; risk settings were not saved and no automatic orders are enabled.'
+   stage='Start market scanner'
+   tickets.clear();auto_cancel.clear()
+   try:
+    scanner.start(symbol,tfs)
+    auto_state.update(active=live,paused_until=None,message=kind(client)+' · waiting for new 7/7 signal' if live else 'Scanner only',since=time.time(),generation=scanner.generation,ratio=rules['ratio'] if rules else None,submissions=0,skipped=0,start_error=warning,start_stage=None)
+    if live:threading.Thread(target=automatic_loop,args=(dict(cfg),client,tick,dict(rules),auto_state['since']),daemon=True).start()
+   except Exception:
+    auto_cancel.set()
+    auto_state.update(active=False)
+    scanner.stop()
+    raise
+  return jsonify(status=auto_state['message'],warning=warning)
+ except Exception as e:
+  reason=failure_reason(stage,e)
+  with lock:
+   auto_state.update(start_error=reason,start_stage=stage)
+   if not auto_state['active']:auto_state['message']='Start blocked — '+reason
+  print('Algo start blocked: '+reason,flush=True)
+  return jsonify(error=reason,stage=stage),400
 @app.post('/algo/stop')
 def algo_stop():
  auto_cancel.set()
  with lock:
-  auto_state.update(active=False,message='Stopped');scanner.stop();tickets.clear()
+  auto_state.update(active=False,paused_until=None,message='Stopped',start_error=None,start_stage=None);scanner.stop();tickets.clear()
  return jsonify(status='Algo stopped; existing exchange orders are not cancelled')
 def automatic_loop(cfg,c,tick,rules,since):
+ # active stays true during the daily-loss pause: settings remain locked,
+ # manual orders remain disabled, and Stop terminates the scheduled resume.
+ paused_until=None
+ resume_after=since
  while not auto_cancel.wait(.5):
   with lock:
    if not auto_state['active'] or auto_state.get('since')!=since:return
@@ -279,7 +314,13 @@ def automatic_loop(cfg,c,tick,rules,since):
    snap=scanner.status()
    if not snap['running']:
     auto_state.update(active=False,message='Scanner stopped');return
-   rows=[r for r in snap['rows'] if r.get('fresh') and r.get('closed_at',0)>since and 0<=time.time()-r['closed_at']<=30 and r.get('signal') in ('LONG','SHORT')]
+   if paused_until is not None:
+    if time.time()<paused_until:continue
+    # No already-closed candle from the paused interval may be replayed.
+    resume_after=time.time()
+    paused_until=None
+    auto_state.update(paused_until=None,message=kind(c)+' · new IST day; waiting for fresh 7/7 signal and risk verification')
+   rows=[r for r in snap['rows'] if r.get('fresh') and r.get('closed_at',0)>resume_after and 0<=time.time()-r['closed_at']<=30 and r.get('signal') in ('LONG','SHORT')]
    for row in sorted(rows,key=lambda r:(r['closed_at'],r['tf'])):
     if auto_cancel.is_set():return
     ref={'tf':row['tf'],'closed_at':row['closed_at'],'side':row['signal']}
@@ -333,8 +374,14 @@ def automatic_loop(cfg,c,tick,rules,since):
      auto_state.update(message=kind(c)+' · '+str(e),skipped=auto_state['skipped']+1);continue
     except Exception as e:
      reason=str(e) if isinstance(e,(RiskError,RuntimeError)) else 'Risk/exchange validation failed'
-     if submitted or 'Daily loss limit reached' in reason:
-      auto_state.update(active=False,message='STOPPED: '+reason);return
+     if submitted:
+      auto_state.update(active=False,paused_until=None,message='STOPPED: '+reason);return
+     if 'Daily loss limit reached' in reason:
+      # IST is UTC+05:30 year-round. This pause is NOT an order retry.
+      # Risk.check retains the per-account sticky block on disk.
+      paused_until=(int((time.time()+19800)//86400)+1)*86400-19800
+      auto_state.update(paused_until=paused_until,message='Daily loss limit reached — PAUSED until 12:00 AM IST; resumes on fresh signal',skipped=auto_state['skipped']+1)
+      break
      # No order was sent. Skip this signal, keep checking future fresh
      # signals, never retry the same submission or bypass any risk check.
      auto_state.update(message='Waiting for next fresh signal — blocked: '+reason,skipped=auto_state['skipped']+1)

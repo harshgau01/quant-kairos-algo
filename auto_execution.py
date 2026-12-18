@@ -1,5 +1,6 @@
 from decimal import Decimal,ROUND_FLOOR,ROUND_CEILING
 from risk import RiskError
+from order_lookup import lookup,local_snapshot
 
 def order_prices(close,tick,sl,tp,side):
     close=Decimal(str(close))
@@ -114,7 +115,8 @@ def reconcile(conn,c,account,symbol,product_id):
     item=tracked(conn,account,symbol)
     if item:
         oid,p=item
-        result=c.call('GET','/v2/orders/client_order_id/'+oid,auth=True)
+        created,saved=local_snapshot(conn,oid)
+        result=lookup(c,p,account,product_id,created,saved)
         order_identity(result,p)
         if not getattr(c,'is_demo',False):
             # Refresh the local snapshot when exchange confirms the previous order.

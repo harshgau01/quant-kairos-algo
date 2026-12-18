@@ -22,23 +22,51 @@ def _stamp(x):
     t=datetime.fromisoformat(str(x).replace('Z','+00:00'))
     if t.tzinfo is None:raise RiskError('Missing ledger timezone')
     return t
+def _ledger_decimal(value,field):
+    try:
+        n=Decimal(str(value))
+        if not n.is_finite():raise ValueError()
+        return n
+    except (InvalidOperation,ValueError,TypeError):
+        raise RiskError('Invalid or missing wallet '+field)
 def calculate(rows,asset,limit,start,end):
-    entries=[];seen=set()
-    for r in rows:
+    entries=[];seen=set();ledger=[];fingerprints=set()
+    # Delta's Transaction schema makes id optional. If it is absent, require
+    # the documented post-transaction balances and reconcile the entire chain.
+    fallback=any(r.get('id') is None or r.get('id')=='' for r in rows)
+    for i,r in enumerate(rows):
         if str(r.get('asset_id'))!=str(asset):raise RiskError('Unexpected wallet asset in ledger')
-        key=str(r['id'])
-        if key in seen:raise RiskError('Duplicate ledger record')
-        seen.add(key)
         ts=_stamp(r['created_at'])
         if not start<=ts<=end:raise RiskError('Unexpected ledger date')
         kind=r['transaction_type']
         if kind not in TRADE_TYPES|OTHER_TYPES:raise RiskError('Unrecognized wallet transaction type: '+str(kind))
+        ident=r.get('id')
+        if ident is not None and ident!='':
+            key=str(ident)
+            if key in seen:raise RiskError('Duplicate ledger record')
+            seen.add(key)
+        if fallback:
+            amt=_ledger_decimal(r.get('amount'),'amount')
+            balance=_ledger_decimal(r.get('balance'),'balance (required when transaction ID is absent)')
+            fingerprint=(ts,amt,balance,kind)
+            if fingerprint in fingerprints:raise RiskError('Ambiguous duplicate wallet transaction without reliable IDs')
+            fingerprints.add(fingerprint)
+            ledger.append((ts,i,amt,balance))
+        elif kind in TRADE_TYPES:
+            amt=_ledger_decimal(r.get('amount'),'amount')
         if kind in TRADE_TYPES:
-            amt=Decimal(str(r['amount']))
-            if not amt.is_finite():raise RiskError('Invalid wallet amount')
-            entries.append((ts,key,amt))
+            entries.append((ts,amt))
+    if fallback:
+        # Ascending timestamps, with either source order or reversed source order
+        # for equal timestamps. No rows are dropped or assigned invented amounts.
+        def continuous(reverse_ties):
+            ordered=sorted(ledger,key=lambda r:(r[0],-r[1] if reverse_ties else r[1]))
+            return all(b[3]-b[2]==a[3] for a,b in zip(ordered,ordered[1:]))
+        if not (continuous(False) or continuous(True)):
+            raise RiskError('Wallet balance chain cannot be verified without transaction IDs')
     total=Decimal(0);worst=Decimal(0)
-    for _,_,amt in sorted(entries):
+    # At equal timestamps apply debits first, conservatively testing the limit.
+    for _,amt in sorted(entries):
         total+=amt;worst=min(worst,total)
     return total,worst<=-limit
 class Risk:

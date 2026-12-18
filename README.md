@@ -240,8 +240,8 @@ is blank until there is a losing closed trade. Funding is excluded from trade
 P&L. The workbook contains these metrics for the chosen date range.
 
 ### Local environment file
-The package includes an empty-secret .env and .env.example. Fill your own
-strong password (at least 16 characters for hosted profiles). Do NOT share
+The V11 package includes .env.example; copy it to .env only for a new local setup. Preserve any existing .env file. Fill your own
+password (at least 6 characters; prefer a long random password). Do NOT share
 or commit the filled .env. Use `git check-ignore .env` and check
 `git status --short` before pushing. If a key was previously committed,
 revoke it and issue a new one. Username remains harshgau01.
@@ -301,3 +301,42 @@ URL/key, explicit startup settings, profit factor, and testnet report labels.
 Mocked UI and syntax tests also passed. No actual Render deployment or
 authenticated Delta calls were performed; a live public feed or testnet
 API response was not verified here.
+
+## V11 — Consistent dashboard password setup
+All profiles now accept a configured password of at least six characters.
+No password is bundled or defaulted. The same validation is used at startup
+and for every authenticated route. Missing/short configuration starts only
+the locked server with clear setup guidance; hosted auto-trading is not
+started. Configure DASHBOARD_PASSWORD in Render Environment, save/redeploy,
+then log in as harshgau01 using the chosen password. For localhost, the
+terminal environment overrides a local .env value. A six-character
+password is supported by request but is weak for public deployment; use a
+long random password when possible. Never reuse 123456 or an exposed API
+secret as a public password. Render TLS still protects transport; do not
+share the URL with untrusted users. Hosted login uses a single-account
+cooldown after six rejected credential submissions in a 60-second window.
+The cooldown lasts 60 seconds and can temporarily affect all clients; it
+resets on process restart. This is not a complete production auth system.
+The health check remains public and does not expose account or trading data.
+All trade logic and demo-only hosting restrictions remain unchanged.
+
+## V12 — localhost Real Algo start diagnostics
+
+- Start errors are visible next to Start Algo and remain visible during scanner polling, with the failing preflight stage. The terminal also logs the sanitized reason.
+- Scan only can collect public market data even when private account verification fails; it does not place orders or save unverified risk settings.
+- Real orders still require successful risk and exchange checks. No guard is bypassed. Unknown previous-order outcomes must be verified before submitting a new order.
+- Local Windows PowerShell: stop the previous process (Ctrl+C), extract the update into the existing project folder without removing .env or SQLite files, then run:
+  `$env:KAIROS_PROFILE="local"` followed by `python app.py`. Refresh the browser and reconnect.
+- Tests use mock exchange responses, never real orders. An account-specific API failure still needs diagnosis using the displayed error.
+
+## V13 — wallet transaction ID compatibility
+
+Delta's Transaction schema (https://docs.delta.exchange/#transaction) marks id optional and defines balance as the net balance after the transaction. When any ledger record lacks id, validate all records' amount, balance, asset, time and transaction type, reject ambiguous duplicates, and verify the continuous wallet balance chain before using realized P&L. No ledger rows are ignored. At the same timestamp, apply debits first for conservative limit enforcement. Daily blocks remain persisted; do not delete risk databases. Incomplete or inconsistent wallet data still blocks new real orders. Tested with synthetic wallet responses, not the user's live account.
+
+## V14 — previous order lookup recovery
+
+On Delta order_not_found for a client order ID, first try a verified saved exchange order ID, then matching closed/cancelled order history with pagination. Only exact client ID, account, symbol, side, quantity and (when available) product ID matches are accepted. A terminal entry releases tracking only after exchange positions and active orders confirm no exposure. The saved trade history and daily loss controls are not deleted. If the order cannot be found or verified, new orders stay blocked and the dashboard shows the reference suffix for exchange review. This update uses simulated API tests; no live account access or order submission was performed.
+
+## V15 — daily-loss pause and next-day resume
+
+If the already-started automatic worker detects the daily realized-loss guard has blocked a new entry, it remains armed but pauses all entries until the next midnight IST. The UI indicates Daily loss pause. On/after that boundary, it discards previously closed signals and waits for a fresh 7/7 close; standard wallet, order, position and leverage checks still run before every submission. Stop, disconnect, mode switch, process shutdown, scanner termination and unverified order submission outcomes do not auto-resume. This feature requires the process, scanner and connection to remain alive. If the daily loss is already breached when pressing Start, startup remains blocked rather than arming for tomorrow. Guard is based on realized ledger data, not a guaranteed account-loss ceiling; existing orders are not canceled. Strategy and single-contract exposure rules are unchanged. Synthetic worker tests cover midnight pause, fresh signal only and Stop preventing resume.
